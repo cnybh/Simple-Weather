@@ -20,9 +20,16 @@ internal sealed record TaskbarInfo(
 {
     public bool IsVertical => Edge is TaskbarEdge.Left or TaskbarEdge.Right;
 
-    /// <summary>Changes when the shell re-lays-out, so a stale placement can be detected cheaply.</summary>
+    /// <summary>
+    /// Changes when the taskbar itself moves, changes DPI, or its notification area changes, so a
+    /// stale placement can be detected cheaply. ReBarWindow32 is deliberately excluded: the shell
+    /// restores it on its own schedule, and <see cref="TaskbarBand.IsBandIntact"/> already
+    /// debounces that transient re-layout before we act on it. Including it here made the once-a-
+    /// second follow tick bypass that debounce and re-reserve on the very first broken reading,
+    /// which is exactly the taskbar rewrite that makes the strip flash.
+    /// </summary>
     public string Signature =>
-        $"{Handle}|{TaskbarRect}|{RebarRect}|{NotifyRect}|{Dpi}|{Edge}|{IsAutoHidden}";
+        $"{Handle}|{TaskbarRect}|{NotifyRect}|{Dpi}|{Edge}|{IsAutoHidden}";
 }
 
 /// <summary>

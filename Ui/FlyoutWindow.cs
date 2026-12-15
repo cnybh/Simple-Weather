@@ -74,10 +74,10 @@ internal static class Draw
 /// The detail card opened from the strip: current conditions, humidity / wind / pressure and the
 /// next three days. Drawn entirely with GDI+ onto a translucent layered surface.
 ///
-/// Styling is the Windows 10 shell flyout, not a Fluent/Win11 one: square corners, one flat
-/// opaque surface in the shell's tone, a 1px edge and a tight shadow, content separated by
-/// hairlines rather than boxes. (Windows 10's own flyouts are additionally acrylic-blurred; a
-/// layered window cannot do that, so the fill is the measured base tint instead.)
+/// Styling is the Windows 10 shell flyout, not a Fluent/Win11 one: square corners, a 1px edge,
+/// content separated by hairlines rather than boxes. The surface is a 97%-opaque #28292A charcoal
+/// veil modeled on the Windows date/time flyout (see <see cref="Theme.CardOpacity"/>) over a DWM
+/// blur-behind, so the wallpaper shows faintly through it and is softly blurred underneath.
 ///
 /// The card is anchored to the desktop, not to the strip: <see cref="Apply"/> parks it in the
 /// bottom-right corner of the monitor work area so it never sits on the taskbar.
@@ -90,7 +90,6 @@ internal static class Draw
 /// </summary>
 internal sealed class FlyoutWindow : LayeredWindow
 {
-    private const int ShadowPad = 16;
     private const float PadX = 22f;
     private const float PadTop = 16f;
     private const float PadBottom = 14f;
@@ -190,11 +189,15 @@ internal sealed class FlyoutWindow : LayeredWindow
     private const int DayCount = 7;
 
     /// <summary>
-    /// Card width. The forecast rows carry a condition name between a date column and a
-    /// temperature-range column, and that table is what sets the width: the seven-day layout has
-    /// to fit "Thunderstorm" without ellipsising it at the 1.2 boost.
+    /// Visible card width in design units. The forecast rows carry a condition name between a
+    /// date column and a temperature-range column, and that table is what sets the width: the
+    /// seven-day layout has to fit "Thunderstorm" without ellipsising it at the 1.2 boost.
+    ///
+    /// 308 is the width the card used to have *inside* its 16px shadow padding; the padding is
+    /// gone now that the DWM blur-behind makes the window itself the visible surface, so the
+    /// window and the card are the same rectangle.
     /// </summary>
-    private const int CardWidth = 340;
+    private const int CardWidth = 308;
 
     /// <summary>Timer that watches for a click landing outside the card.</summary>
     private const int OutsideClickTimerId = 2;
@@ -226,7 +229,7 @@ internal sealed class FlyoutWindow : LayeredWindow
     public FlyoutWindow()
         // NoActivate: the card must never steal focus from the user's work, and it keeps the
         // strip's own no-activate behaviour consistent.
-        : base("SimpleWeatherFlyout", WidthPx, ContentHeightPx() + (ShadowPadPx * 2), noActivate: true)
+        : base("SimpleWeatherFlyout", WidthPx, ContentHeightPx(), noActivate: true)
     {
     }
 
@@ -242,7 +245,6 @@ internal sealed class FlyoutWindow : LayeredWindow
     private static int ContentHeightPx() => Metrics.RoundCard(ContentHeightUnits());
 
     private static int WidthPx => Metrics.RoundCard(CardWidth);
-    private static int ShadowPadPx => Metrics.RoundCard(ShadowPad);
 
     /// <summary>
     /// Fits the card inside <paramref name="availablePx"/> by shrinking the row scale, never below
@@ -256,7 +258,7 @@ internal sealed class FlyoutWindow : LayeredWindow
     /// than text with less air around it.
     ///
     /// The solution is searched rather than derived because the scale feeds back into the height
-    /// through both the rows and the shadow padding.
+    /// through the rows.
     /// </summary>
     private static void AdaptTo(int availablePx)
     {
@@ -284,7 +286,7 @@ internal sealed class FlyoutWindow : LayeredWindow
     }
 
     /// <summary>Window height in device pixels at the current row scale.</summary>
-    private static int TotalHeightPx() => ContentHeightPx() + (ShadowPadPx * 2);
+    private static int TotalHeightPx() => ContentHeightPx();
 
     /// <summary>Writes one row scale into every row height and offset the drawing code reads.</summary>
     private static void ApplyRowScale(float s)
@@ -334,13 +336,8 @@ internal sealed class FlyoutWindow : LayeredWindow
         int y = Y;
         if (info is not null)
         {
-            // The window is wider than the card by ShadowPad on every side, so the offset added
-            // back here is what puts the card's *visible* edge — not the window's transparent
-            // border — on the corner. The shadow then hangs outside the work area instead of inside
-            // it; next to a taskbar that means its outermost, faintest rings sit behind the bar,
-            // which is not noticeable and is the price of a corner-accurate card.
-            x = info.WorkArea.Right - width + ShadowPadPx;
-            y = info.WorkArea.Bottom - height + ShadowPadPx;
+            x = info.WorkArea.Right - width;
+            y = info.WorkArea.Bottom - height;
         }
 
         // SetBounds re-renders internally, so the Render below only runs on the no-op path.
@@ -362,7 +359,7 @@ internal sealed class FlyoutWindow : LayeredWindow
 
         float w = width / s;
         float h = height / s;
-        var card = new RectangleF(ShadowPad, ShadowPad, w - (ShadowPad * 2), h - (ShadowPad * 2));
+        var card = new RectangleF(0, 0, w, h);
 
         // No drop shadow: it was what separated an opaque card from the desktop, but the fill is
         // translucent now and a translucent panel cannot have a convincing shadow drawn *under*
@@ -421,7 +418,7 @@ internal sealed class FlyoutWindow : LayeredWindow
         if (snapshot is null)
         {
             string status = Loc.T(string.IsNullOrEmpty(controller?.StatusKey) ? "Status.Loading" : controller!.StatusKey);
-            using var glyph = WeatherIcons.Render(WeatherKind.Unknown, true, Theme.SystemUsesLightTheme, (int)GlyphSize);
+            using var glyph = WeatherIcons.Render(WeatherKind.Unknown, true, Theme.CardUsesLightTheme, (int)GlyphSize);
             g.DrawImage(glyph, left, y + ((_currentBlock - GlyphSize) / 2f), GlyphSize, GlyphSize);
 
             using var font = Theme.CardValueFont();
@@ -437,7 +434,7 @@ internal sealed class FlyoutWindow : LayeredWindow
         // other.
         float glyphTop = y + ((_currentBlock - GlyphSize) / 2f);
 
-        using (var glyph = WeatherIcons.Render(snapshot.CurrentCode, snapshot.IsDay, Theme.SystemUsesLightTheme, (int)GlyphSize))
+        using (var glyph = WeatherIcons.Render(snapshot.CurrentCode, snapshot.IsDay, Theme.CardUsesLightTheme, (int)GlyphSize))
             g.DrawImage(glyph, left, glyphTop, GlyphSize, GlyphSize);
 
         float tx = left + CurrentTextX;
@@ -545,7 +542,7 @@ internal sealed class FlyoutWindow : LayeredWindow
             if (i >= snapshot.Days.Count) break;
             var day = snapshot.Days[i];
 
-            using (var glyph = WeatherIcons.Render(day.WeatherCode, true, Theme.SystemUsesLightTheme, (int)glyphSize))
+            using (var glyph = WeatherIcons.Render(day.WeatherCode, true, Theme.CardUsesLightTheme, (int)glyphSize))
                 g.DrawImage(glyph, left, rowY + ((_dayRow - glyphSize) / 2f), glyphSize, glyphSize);
 
             using (var font = Theme.CardForecastLabelFont())
@@ -620,6 +617,20 @@ internal sealed class FlyoutWindow : LayeredWindow
     /// </summary>
     public void ShowCard()
     {
+        // Enable blur behind before the first frame is shown, otherwise the initial paint is an
+        // unblurred (sharp) desktop and the blur snaps in one frame later.
+        try
+        {
+            if (!Win32.EnableBlurBehind(Handle))
+                Log.Write("FlyoutWindow: blur-behind request was rejected");
+        }
+        catch (Exception ex)
+        {
+            // SetWindowCompositionAttribute is not a documented shell contract; on a build
+            // without it the card still works, just with the plain 97% charcoal veil.
+            Log.Write("FlyoutWindow: blur-behind unavailable", ex);
+        }
+
         SetVisible(true);
         _hiddenAt = 0;
 

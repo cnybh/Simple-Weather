@@ -131,13 +131,13 @@
     "C:\\Users\\yang.bohang\\.nuget\\packages\\": {}
   },
   "project": {
-    "version": "1.0.0",
+    "version": "1.0.3",
     "restore": {
-      "projectUniqueName": "D:\\00. Personal Files\\Vibe Coding\\Simple Weather\\code\\SimpleWeather.Native.csproj",
-      "projectName": "SimpleWeather",
-      "projectPath": "D:\\00. Personal Files\\Vibe Coding\\Simple Weather\\code\\SimpleWeather.Native.csproj",
+      "projectUniqueName": "D:\\00. Personal Files\\Vibe Coding\\Simple Weather\\code103\\SimpleWeather.Native.csproj",
+      "projectName": "Simple Weather",
+      "projectPath": "D:\\00. Personal Files\\Vibe Coding\\Simple Weather\\code103\\SimpleWeather.Native.csproj",
       "packagesPath": "C:\\Users\\yang.bohang\\.nuget\\packages\\",
-      "outputPath": "D:\\00. Personal Files\\Vibe Coding\\Simple Weather\\code\\obj\\",
+      "outputPath": "D:\\00. Personal Files\\Vibe Coding\\Simple Weather\\code103\\obj\\",
       "projectStyle": "PackageReference",
       "configFilePaths": [
         "C:\\Users\\yang.bohang\\AppData\\Roaming\\NuGet\\NuGet.Config"

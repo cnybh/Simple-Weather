@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Threading;
 using SimpleWeather.Core;
 using SimpleWeather.Interop;
@@ -9,7 +10,13 @@ namespace SimpleWeather;
 internal static class Program
 {
     private const string MutexName = @"Local\SimpleWeather.SingleInstance";
+    private const string HostClassName = "SimpleWeatherHost";
     private const int WatchIntervalMs = 1000;
+    private const int WatchTimerId = 1;
+    private const int GuardTimerId = 4;
+    // Fallback poll for z-order/band changes. Taskbar raises are normally caught immediately by
+    // the WinEvent hook, so this timer no longer sits in the middle of the visible flicker.
+    private const int GuardIntervalMs = 100;
 
     // Menu command ids.
     private const int CmdSettings = 100;
@@ -24,6 +31,15 @@ internal static class Program
     private static WeatherController? _controller;
     private static AppSettings? _settings;
     private static string? _lastTaskbarSignature;
+    private static string? _lastStripContentKey;
+    private static IntPtr _stripOwner;
+    private static IntPtr _taskbarHook;
+    private static IntPtr _hostWindow;
+    private static Win32.WndProc? _hostWndProc;
+    private static readonly IntPtr DesktopWindow = Win32.GetDesktopWindow();
+
+    // Kept in a static field: the OS holds the raw callback pointer for as long as the hook lives.
+    private static readonly Win32.WinEventDelegate TaskbarZOrderChanged = OnTaskbarZOrderChanged;
 
     /// <summary>UI thread id, so a worker can post it a quit message.</summary>
     private static uint _uiThreadId;
@@ -48,9 +64,15 @@ internal static class Program
         // sized from the taskbar monitor's DPI, scaled again for the card. See Metrics.
         ApplyDpi(TaskbarBand.Probe()?.Dpi ?? Metrics.BaselineDpi);
 
+        // A hidden, process-owned window hosts the timers and the async-continuation sink. The
+        // strip itself is destroyed when explorer restarts (it is owned by the taskbar), so it
+        // cannot own the timers that are supposed to bring it back.
+        if (!CreateHostWindow()) return 1;
+
         // Async work started from the UI thread must come back to it; without this the settings
         // window's continuations resume on a pool thread and poke UI-thread windows from there.
         UiSynchronizationContext.Install();
+        UiSynchronizationContext.Installed?.AttachSink(_hostWindow);
 
         _settings = AppSettings.Load();
         _settings.StartWithWindows = StartupRegistration.IsEnabled();
@@ -67,9 +89,8 @@ internal static class Program
         TaskbarBand.SelfTestHorizontal(BandThicknessPx, HorizontalBandWidthPx, BandGapPx);
 
         if (!CreateStrip()) return 1;
-
-        // The strip is the sink for queued UI continuations: its message loop is the UI thread.
-        UiSynchronizationContext.Installed?.AttachSink(_strip!.Handle);
+        Win32.SetTimer(_hostWindow, WatchTimerId, WatchIntervalMs, IntPtr.Zero);
+        Win32.SetTimer(_hostWindow, GuardTimerId, GuardIntervalMs, IntPtr.Zero);
 
         _controller = new WeatherController(_settings);
         _controller.Attach(_strip!.Handle);
@@ -109,6 +130,56 @@ internal static class Program
         return true;
     }
 
+    // ------------------------------------------------------------ host window
+
+    private static bool CreateHostWindow()
+    {
+        _hostWndProc = HostWindowProc;
+        var wc = new Win32.WNDCLASSEX
+        {
+            cbSize = (uint)Marshal.SizeOf<Win32.WNDCLASSEX>(),
+            lpfnWndProc = _hostWndProc,
+            hInstance = Win32.GetModuleHandle(null),
+            lpszClassName = HostClassName,
+            hCursor = Win32.LoadCursor(IntPtr.Zero, Win32.IDC_ARROW),
+        };
+
+        Marshal.SetLastPInvokeError(0);
+        ushort atom = Win32.RegisterClassEx(ref wc);
+        if (atom == 0 && Marshal.GetLastPInvokeError() != 1410 /* ERROR_CLASS_ALREADY_EXISTS */)
+        {
+            Log.Write($"HostWindow: RegisterClassEx failed err={Marshal.GetLastPInvokeError()}");
+            return false;
+        }
+
+        _hostWindow = Win32.CreateWindowEx(0, HostClassName, null, Win32.WS_POPUP,
+            0, 0, 1, 1, IntPtr.Zero, IntPtr.Zero, Win32.GetModuleHandle(null), IntPtr.Zero);
+        if (_hostWindow == IntPtr.Zero)
+        {
+            Log.Write($"HostWindow: CreateWindowEx failed err={Marshal.GetLastPInvokeError()}");
+            return false;
+        }
+
+        return true;
+    }
+
+    private static IntPtr HostWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        switch (msg)
+        {
+            case Win32.WM_TIMER:
+                if (wParam.ToInt64() == WatchTimerId) FollowTaskbar();
+                else if (wParam.ToInt64() == GuardTimerId) GuardTaskbar();
+                return IntPtr.Zero;
+
+            case UiSynchronizationContext.WmInvoke:
+                UiSynchronizationContext.Installed?.Drain();
+                return IntPtr.Zero;
+        }
+
+        return Win32.DefWindowProc(hWnd, msg, wParam, lParam);
+    }
+
     /// <summary>Reserves taskbar space with the DPI-scaled band sizes.</summary>
     private static bool ReserveBand()
         => _band is not null && _band.Reserve(BandThicknessPx, HorizontalBandWidthPx, BandGapPx);
@@ -130,18 +201,20 @@ internal static class Program
             return false;
         }
 
+        // The taskbar is the strip's owner, not merely the window underneath it. Owned windows
+        // stay above their owner, so a shell re-layout or the taskbar's own context menu cannot
+        // put the taskbar over the widget between two guard ticks.
+        _stripOwner = _band.Current?.Handle ?? TaskbarBand.Probe()?.Handle ?? IntPtr.Zero;
+        if (_stripOwner != IntPtr.Zero && !_strip.SetOwner(_stripOwner))
+            Log.Write($"could not set taskbar 0x{_stripOwner.ToInt64():X} as strip owner");
+        EnsureTaskbarHook();
+
         _strip.SetBounds(rect.Left, rect.Top, rect.Width, rect.Height);
         _strip.Activated += (_, _) => ToggleFlyout();
         _strip.ContextRequested += (_, _) => ShowContextMenu();
         _strip.WeatherUpdated += (_, _) => UpdateStripContent();
-        _strip.WatchTick += (_, _) => FollowTaskbar();
-        _strip.GuardTick += (_, _) => GuardTaskbar();
         _strip.SetVisible(true);
-
-        // Two timers on the same window: the follow tick once a second, and a cheap guard that
-        // reclaims z-order and the button band as soon as the shell takes them away.
-        Win32.SetTimer(_strip.Handle, StripWindow.WatchTimerId, WatchIntervalMs, IntPtr.Zero);
-        Win32.SetTimer(_strip.Handle, StripWindow.GuardTimerId, StripWindow.GuardIntervalMs, IntPtr.Zero);
+        KeepStripAboveTaskbar();
 
         _lastTaskbarSignature = TaskbarBand.Probe()?.Signature;
         Log.Write($"strip placed at ({rect.Left},{rect.Top}) size {rect.Width}x{rect.Height}");
@@ -169,19 +242,39 @@ internal static class Program
         if (_strip is null || _controller is null || _settings is null) return;
 
         var snapshot = _controller.Snapshot;
+        string caption;
+        int weatherCode;
+        bool isDay;
+
         if (snapshot is null)
         {
-            string status = Loc.T(string.IsNullOrEmpty(_controller.StatusKey) ? "Status.Loading" : _controller.StatusKey);
-            _strip.SetContent(status, WeatherIcons.Render(WeatherKind.Unknown, true, Theme.SystemUsesLightTheme, StripGlyphPx));
+            caption = Loc.T(string.IsNullOrEmpty(_controller.StatusKey) ? "Status.Loading" : _controller.StatusKey);
+            weatherCode = -1;   // distinct from every WMO code, so it keys the Unknown glyph
+            isDay = true;
         }
         else
         {
-            _strip.SetContent(
-                TemperatureUnits.FormatRange(snapshot.TodayMinC, snapshot.TodayMaxC, _settings.Unit),
-                WeatherIcons.Render(snapshot.CurrentCode, snapshot.IsDay, Theme.SystemUsesLightTheme, StripGlyphPx));
+            caption = _settings.TaskbarTemperatureMode == TaskbarTemperatureMode.Range
+                ? TemperatureUnits.FormatRange(snapshot.TodayMinC, snapshot.TodayMaxC, _settings.Unit)
+                : TemperatureUnits.Format(snapshot.TemperatureC, _settings.Unit);
+            weatherCode = snapshot.CurrentCode;
+            isDay = snapshot.IsDay;
         }
 
-        _strip.Render();
+        // A status change or a refresh that rounds to the same temperature must not push an
+        // identical surface through UpdateLayeredWindow again: that repaint is invisible at best
+        // and reads as a flash at worst. Repaint only when something the strip draws changed.
+        string key = $"{caption}|{weatherCode}|{isDay}|{_settings.TaskbarTemperatureMode}|"
+                     + $"{Theme.SystemUsesLightTheme}|{StripGlyphPx}";
+        if (key != _lastStripContentKey)
+        {
+            Bitmap glyph = snapshot is null
+                ? WeatherIcons.Render(WeatherKind.Unknown, isDay, Theme.SystemUsesLightTheme, StripGlyphPx)
+                : WeatherIcons.Render(weatherCode, isDay, Theme.SystemUsesLightTheme, StripGlyphPx);
+            _strip.SetContent(caption, glyph);
+            _strip.Render();
+            _lastStripContentKey = key;
+        }
 
         if (_flyout is { IsVisible: true }) _flyout.Apply(_controller);
     }
@@ -268,6 +361,20 @@ internal static class Program
             _lastTaskbarSignature = TaskbarBand.Probe()?.Signature;
         }
 
+        // If explorer restarts, destroying the taskbar also destroys the strip it owns. Putting
+        // the strip back is cheaper than losing the widget until the program is restarted, and
+        // the new taskbar becomes the new owner.
+        if (_strip.Handle == IntPtr.Zero || !Win32.IsWindow(_strip.Handle))
+        {
+            if (!RecreateStripWindow(info.Handle)) return;
+        }
+        else if (info.Handle != _stripOwner)
+        {
+            if (_strip.SetOwner(info.Handle)) _stripOwner = info.Handle;
+            else Log.Write($"could not move strip ownership to taskbar 0x{info.Handle.ToInt64():X}");
+        }
+        EnsureTaskbarHook();
+
         // Auto-hide slides the bar off-screen; mirror that so the strip is not left floating.
         bool offScreen = info.IsAutoHidden && (info.TaskbarRect.Left < info.MonitorRect.Left
                                                || info.TaskbarRect.Top < info.MonitorRect.Top
@@ -283,14 +390,16 @@ internal static class Program
             return;
         }
 
-        // Stable state needs no z-order write. The fast guard reasserts only when the taskbar
-        // actually covers the strip; RestoreBand does the same after a geometry change.
+        // Stable state needs no z-order write. The hit test below only raises the strip when the
+        // taskbar is really above it, so an ordinary re-layout does not recompose the widget.
         _strip.SetVisible(!offScreen);
+        KeepStripAboveTaskbar();
     }
 
     /// <summary>
-    /// Re-applies the reservation and puts the strip back on top. Used by both the follow tick and
-    /// the fast guard; each step is a no-op when nothing changed.
+    /// Re-applies the reservation and geometry. Deliberately does not touch z-order: both callers
+    /// use <see cref="KeepStripAboveTaskbar"/> afterwards, and only if the taskbar is actually on
+    /// top. Used by both the follow tick and the fast guard; each step is a no-op when nothing changed.
     /// </summary>
     private static bool RestoreBand()
     {
@@ -300,12 +409,90 @@ internal static class Program
 
         var rect = _band.StripScreenRect;
         _strip.SetBounds(rect.Left, rect.Top, rect.Width, rect.Height);
-        _strip.ReassertTopMost();
         return true;
     }
 
     /// <summary>
-    /// Undoes the shell's own taskbar re-layout several times a second.
+    /// Recreates the strip after its window was destroyed with the previous taskbar (explorer
+    /// restart). Event subscriptions live on the StripWindow object, so re-creating on the same
+    /// instance keeps the click and weather wiring intact; the timers live on the separate host
+    /// window and keep running across the destruction. Only the weather notification target has
+    /// to be pointed at the new handle.
+    /// </summary>
+    private static bool RecreateStripWindow(IntPtr taskbar)
+    {
+        if (_strip is null || _band is null) return false;
+
+        if (!_strip.Create())
+        {
+            Log.Write("FATAL: could not recreate strip window");
+            return false;
+        }
+
+        _stripOwner = IntPtr.Zero;
+        if (taskbar != IntPtr.Zero && _strip.SetOwner(taskbar)) _stripOwner = taskbar;
+        EnsureTaskbarHook();
+
+        var rect = _band.StripScreenRect;
+        _strip.SetBounds(rect.Left, rect.Top, rect.Width, rect.Height);
+        _strip.SetVisible(true);
+        _controller?.Attach(_strip.Handle);
+
+        _lastStripContentKey = null;
+        UpdateStripContent();
+        KeepStripAboveTaskbar();
+
+        Log.Write($"strip recreated at ({rect.Left},{rect.Top}) size {rect.Width}x{rect.Height}");
+        return true;
+    }
+
+    /// <summary>
+    /// Puts the strip back above the taskbar only when its centre is actually covered. The old
+    /// code re-applied HWND_TOPMOST after every restore and twice per guard tick, even while the
+    /// strip was already on top: each needless z-order write made the compositor recompose the
+    /// area, which is the flicker. A hit test is cheaper and is enough to decide.
+    /// </summary>
+    private static void KeepStripAboveTaskbar()
+    {
+        if (_strip is null || !_strip.IsVisible) return;
+        if (!_strip.IsCoveredByTaskbar()) return;
+
+        Log.Verbose("strip is covered by the taskbar; reasserting topmost");
+        _strip.ReassertTopMost();
+    }
+
+    /// <summary>
+    /// Hooks z-order changes system-wide and checks them against the taskbar's window. Explorer
+    /// occasionally forces Shell_TrayWnd over every other topmost window, and that is exactly
+    /// what happens while its context menu opens; a 100 ms guard timer restores the strip only
+    /// after the user sees it vanish. This event lets us put it back within a millisecond or two
+    /// of the taskbar moving, before the taskbar is presented, so the widget no longer flashes.
+    /// The periodic guard stays as a fallback.
+    /// </summary>
+    private static void OnTaskbarZOrderChanged(IntPtr hook, uint eventType, IntPtr hwnd,
+        int idObject, int idChild, uint eventThread, uint eventTime)
+    {
+        // A top-level z-order change is reported against the desktop window (class #32769), not
+        // against the window that moved, so accept both that and the taskbar itself. Everything
+        // else is a quick reject; the hook is global because any thread can raise the bar.
+        if (hwnd != _stripOwner && hwnd != DesktopWindow) return;
+        KeepStripAboveTaskbar();
+    }
+
+    private static void EnsureTaskbarHook()
+    {
+        if (_taskbarHook != IntPtr.Zero) return;
+
+        _taskbarHook = Win32.SetWinEventHook(Win32.EVENT_OBJECT_REORDER, Win32.EVENT_OBJECT_REORDER,
+            IntPtr.Zero, TaskbarZOrderChanged, 0, 0,
+            Win32.WINEVENT_OUTOFCONTEXT | Win32.WINEVENT_SKIPOWNPROCESS);
+        if (_taskbarHook == IntPtr.Zero)
+            Log.Write("could not hook taskbar z-order changes");
+    }
+
+    /// <summary>
+    /// Undoes the shell's own taskbar re-layout, checking a few times a second but writing only when
+    /// the band really changed.
     ///
     /// Opening or closing the notification area's hidden-icons flyout makes explorer raise
     /// Shell_TrayWnd above the strip *and* expand ReBarWindow32 back to its full height. Measured
@@ -330,10 +517,13 @@ internal static class Program
             // shell reports ReBarWindow32 with zero height, Reserve fails, and the old code took
             // that as a reason to vanish. The band is retried on the next tick anyway, and if the
             // taskbar really did cover the strip the z-order check below puts it back.
-            RestoreBand();
+            if (RestoreBand())
+                _lastTaskbarSignature = TaskbarBand.Probe()?.Signature;
         }
 
-        if (bandLost || _strip.IsCoveredByTaskbar()) _strip.ReassertTopMost();
+        // RestoreBand no longer re-asserts z-order by itself, and the guard does not repeat the
+        // check twice. One hit test decides whether the shell really raised the taskbar above us.
+        KeepStripAboveTaskbar();
     }
 
     // --------------------------------------------------------------- menu
@@ -425,6 +615,21 @@ internal static class Program
 
         _strip?.Dispose();
         _strip = null;
+        _stripOwner = IntPtr.Zero;
+
+        if (_taskbarHook != IntPtr.Zero)
+        {
+            Win32.UnhookWinEvent(_taskbarHook);
+            _taskbarHook = IntPtr.Zero;
+        }
+
+        if (_hostWindow != IntPtr.Zero)
+        {
+            _ = Win32.KillTimer(_hostWindow, new IntPtr(WatchTimerId));
+            _ = Win32.KillTimer(_hostWindow, new IntPtr(GuardTimerId));
+            _ = Win32.DestroyWindow(_hostWindow);
+            _hostWindow = IntPtr.Zero;
+        }
 
         _band?.Dispose();
         _band = null;

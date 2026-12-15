@@ -91,6 +91,8 @@ internal static partial class Win32
 
     public const int GWL_STYLE = -16;
     public const int GWL_EXSTYLE = -20;
+    /// <summary>For a top-level window, the owner handle (the "parent" in the old API).</summary>
+    public const int GWLP_HWNDPARENT = -8;
 
     public const uint WM_NULL = 0x0000;
     public const uint WM_CREATE = 0x0001;
@@ -408,6 +410,28 @@ internal static partial class Win32
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
     [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    /// <summary>
+    /// Sets a top-level window's owner. A taskbar-owned strip stays above the taskbar whenever the
+    /// shell re-lays the taskbar out or raises its own context menu, so the shell can never cover
+    /// the strip even for the one or two frames it takes a guard timer to react.
+    /// </summary>
+    public static bool SetWindowOwner(IntPtr hWnd, IntPtr owner)
+    {
+        if (hWnd == IntPtr.Zero) return false;
+
+        // Both calls return the previous value, which may legitimately be null, so last-error is
+        // the only reliable success signal.
+        Marshal.SetLastPInvokeError(0);
+        if (IntPtr.Size == 8)
+            _ = SetWindowLongPtr64(hWnd, GWLP_HWNDPARENT, owner);
+        else
+            _ = new IntPtr(SetWindowLong(hWnd, GWLP_HWNDPARENT, owner.ToInt32()));
+
+        return Marshal.GetLastPInvokeError() == 0;
+    }
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll")] public static extern bool InvalidateRect(IntPtr hWnd, IntPtr lpRect, bool bErase);
     [DllImport("user32.dll")] public static extern bool UpdateWindow(IntPtr hWnd);
@@ -437,6 +461,81 @@ internal static partial class Win32
 
     [DllImport("user32.dll")] public static extern IntPtr SetTimer(IntPtr hWnd, IntPtr nIDEvent, uint uElapse, IntPtr lpTimerFunc);
     [DllImport("user32.dll")] public static extern bool KillTimer(IntPtr hWnd, IntPtr uIDEvent);
+
+    // ---------------------------------------------------------------- WinEvent hooks
+
+    /// <summary>Signalled when windows belonging to the hooked thread change z-order.</summary>
+    public const uint EVENT_OBJECT_REORDER = 0x8004;
+    public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+    public const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
+
+    public delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd,
+        int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc,
+        WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    public static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+    // ------------------------------------------------- window composition (blur behind)
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ACCENT_POLICY
+    {
+        public int AccentState, AccentFlags, GradientColor, AnimationId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WINDOWCOMPOSITIONATTRIBDATA
+    {
+        public int Attribute;
+        public IntPtr Data;
+        public int SizeOfData;
+    }
+
+    public const int WCA_ACCENT_POLICY = 19;
+    public const int ACCENT_ENABLE_BLURBEHIND = 3;
+
+    [DllImport("user32.dll")]
+    public static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WINDOWCOMPOSITIONATTRIBDATA data);
+
+    /// <summary>
+    /// Asks DWM to blur whatever is behind the window. The window keeps its per-pixel alpha, so
+    /// the card's nearly opaque surface is composited over that blurred backdrop exactly as
+    /// before, but the small fraction that shows through is now soft instead of sharp.
+    /// </summary>
+    public static bool EnableBlurBehind(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+
+        var policy = new ACCENT_POLICY
+        {
+            AccentState = ACCENT_ENABLE_BLURBEHIND,
+            AccentFlags = 0,
+            GradientColor = 0,
+            AnimationId = 0,
+        };
+
+        int size = Marshal.SizeOf<ACCENT_POLICY>();
+        IntPtr buffer = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(policy, buffer, false);
+            var data = new WINDOWCOMPOSITIONATTRIBDATA
+            {
+                Attribute = WCA_ACCENT_POLICY,
+                Data = buffer,
+                SizeOfData = size,
+            };
+            return SetWindowCompositionAttribute(hwnd, ref data) != 0;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
 
     [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr CreatePopupMenu();
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool AppendMenu(IntPtr hMenu, uint uFlags, IntPtr uIDNewItem, string? lpNewItem);

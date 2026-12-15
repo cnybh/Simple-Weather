@@ -135,6 +135,13 @@ internal abstract class LayeredWindow : IDisposable
         if (visible) Render();
     }
 
+    /// <summary>
+    /// Makes the window owned by another top-level window. An owned window is always above its
+    /// owner, so owning the strip by Shell_TrayWnd keeps the widget above the taskbar without a
+    /// z-order race every time the shell raises or re-lays the bar out.
+    /// </summary>
+    public bool SetOwner(IntPtr owner) => _hwnd != IntPtr.Zero && Win32.SetWindowOwner(_hwnd, owner);
+
     /// <summary>Re-asserts topmost placement. The taskbar can steal z-order back.</summary>
     public void ReassertTopMost()
     {
@@ -261,7 +268,10 @@ internal abstract class LayeredWindow : IDisposable
         // WM_NCCREATE/WM_CREATE arrive *before* CreateWindowEx returns, so the handle must be
         // adopted here. Leaving it null meant DefWindowProc was handed a NULL hwnd, WM_NCCREATE
         // never returned TRUE, and CreateWindowEx failed with ERROR_INVALID_WINDOW_HANDLE (1400).
-        if (_hwnd == IntPtr.Zero) _hwnd = hWnd;
+        // Adopt it unconditionally: a window re-created on the same object can still carry the
+        // previous (already destroyed) handle, and keeping that stale value made the first
+        // CreateWindowEx after a destroy fail with the same 1400.
+        _hwnd = hWnd;
 
         switch (msg)
         {
@@ -281,6 +291,7 @@ internal abstract class LayeredWindow : IDisposable
 
             case Win32.WM_DESTROY:
                 _hwnd = IntPtr.Zero;
+                _visible = false;
                 return IntPtr.Zero;
         }
 

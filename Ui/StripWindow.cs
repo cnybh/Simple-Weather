@@ -18,21 +18,6 @@ internal sealed class StripWindow : LayeredWindow
     /// <summary>Smallest non-zero alpha; invisible but still hit-testable.</summary>
     private const int HitTestAlpha = 1;
 
-    /// <summary>Timer the host arms for the once-a-second taskbar follow.</summary>
-    public const int WatchTimerId = 1;
-
-    /// <summary>Timer the host arms for the fast "stay on top / keep the band" guard.</summary>
-    public const int GuardTimerId = 4;
-
-    /// <summary>
-    /// Guard period. The shell raises Shell_TrayWnd over the strip and resets the button band
-    /// whenever it re-lays-out the taskbar; measured while opening or closing the notification
-    /// overflow flyout, the strip stayed covered from ~0.2 s until the next one-second follow tick
-    /// (~0.7 s) — that gap is the "refresh" users see. A tick this short restores both before the
-    /// user can notice, and the work per tick is two cheap window queries.
-    /// </summary>
-    public const int GuardIntervalMs = 100;
-
     private bool _hovering;
     private bool _pressed;
 
@@ -49,12 +34,6 @@ internal sealed class StripWindow : LayeredWindow
 
     /// <summary>Raised when the controller reports new weather state.</summary>
     public event EventHandler? WeatherUpdated;
-
-    /// <summary>Raised once a second so the host can follow the taskbar.</summary>
-    public event EventHandler? WatchTick;
-
-    /// <summary>Raised several times a second so the host can reclaim z-order and the band.</summary>
-    public event EventHandler? GuardTick;
 
     public bool IsHovering => _hovering;
 
@@ -165,11 +144,6 @@ internal sealed class StripWindow : LayeredWindow
             case UiSynchronizationContext.WmInvoke:
                 // Owns the UI thread's async continuations; see UiSynchronizationContext.
                 UiSynchronizationContext.Installed?.Drain();
-                return IntPtr.Zero;
-
-            case Win32.WM_TIMER:
-                if (wParam.ToInt64() == GuardTimerId) GuardTick?.Invoke(this, EventArgs.Empty);
-                else WatchTick?.Invoke(this, EventArgs.Empty);
                 return IntPtr.Zero;
 
             case Win32.WM_MOUSEMOVE:

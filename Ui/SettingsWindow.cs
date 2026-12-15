@@ -24,6 +24,7 @@ internal sealed class SettingsWindow : IDisposable
     private const int IdResults = 1008;
     private const int IdAbout = 1009;
     private const int IdRelease = 1010;
+    private const int IdTaskbarTemperature = 1011;
 
     private const int BnClicked = 0;
     private const int CbnSelChange = 1;
@@ -35,13 +36,13 @@ internal sealed class SettingsWindow : IDisposable
     /// the taskbar monitor like the rest of the widget.
     ///
     /// Both heights leave roughly one button height (40 design px) of blank space below the
-    /// bottom button row, which sits at y=388 and is 30 tall: the row ends at 418 and the window
-    /// at 496, so the gap is 78 versus the 38 it was before. The expanded height grows by the same
-    /// 40 so the layout keeps its proportions when the search-results list is on screen.
+    /// bottom button row, which sits at y=432 and is 30 tall: the row ends at 462 and the window
+    /// at 540, so the gap is 78. The expanded height grows by the same 96 as the results list so
+    /// the layout keeps its proportions when the search-results list is on screen.
     /// </summary>
     private const int Width_ = 500;
-    private const int HeightCollapsed_ = 496;
-    private const int HeightExpanded_ = 592;
+    private const int HeightCollapsed_ = 540;
+    private const int HeightExpanded_ = 636;
 
     public static int WindowWidth => Metrics.Round(Width_);
     public static int WindowHeightCollapsed => Metrics.Round(HeightCollapsed_);
@@ -54,6 +55,8 @@ internal sealed class SettingsWindow : IDisposable
     private const string ReleasePageUrl = "https://github.com/cnybh/Simple-Weather";
 
     private static readonly int[] RefreshChoices = [5, 10, 15, 30, 60, 120];
+    private static readonly TaskbarTemperatureMode[] TaskbarTemperatureChoices =
+        [TaskbarTemperatureMode.Range, TaskbarTemperatureMode.Current];
 
     private readonly Win32.WndProc _wndProc;
     private readonly WeatherController _controller;
@@ -62,11 +65,12 @@ internal sealed class SettingsWindow : IDisposable
     private IntPtr _font;
     private IntPtr _titleFont;
 
-    private IntPtr _startupCheck, _unitCombo, _refreshCombo;
+    private IntPtr _startupCheck, _unitCombo, _refreshCombo, _taskbarTemperatureCombo;
     private IntPtr _autoRadio, _manualRadio, _searchEdit, _searchButton, _results, _status;
     private IntPtr _aboutButton, _releaseButton;
     private IntPtr _generalLabel, _unitsLabel, _locationLabel;
     private IntPtr _startupDesc, _unitLabel, _refreshLabel, _refreshDesc, _autoDesc;
+    private IntPtr _taskbarTemperatureLabel, _taskbarTemperatureDesc;
 
     private bool _loading = true;
     private bool _disposed;
@@ -216,23 +220,27 @@ internal sealed class SettingsWindow : IDisposable
         _refreshCombo = Add("COMBOBOX", "", Win32.CBS_DROPDOWNLIST | Win32.WS_TABSTOP | Win32.WS_VSCROLL, IdRefresh, fieldX, 164, fieldW, 200);
         _refreshDesc = Add("STATIC", Loc.T("Settings.RefreshInterval.Desc"), Win32.SS_LEFT, 0, fieldX, 188, fieldW, 18);
 
-        _locationLabel = Add("STATIC", Loc.T("Settings.Location"), Win32.SS_LEFT, 0, left, 216, 400, 26, _titleFont);
-        _autoRadio = Add("BUTTON", Loc.T("Settings.AutoLocation"), Win32.BS_AUTORADIOBUTTON | Win32.WS_TABSTOP | Win32.WS_GROUP, IdAuto, left, 246, contentW, 22);
-        _autoDesc = Add("STATIC", Loc.T("Settings.AutoLocation.Desc"), Win32.SS_LEFT, 0, indented, 268, contentW, 18);
-        _manualRadio = Add("BUTTON", Loc.T("Settings.ManualLocation"), Win32.BS_AUTORADIOBUTTON | Win32.WS_TABSTOP, IdManual, left, 292, contentW, 22);
+        _taskbarTemperatureLabel = Add("STATIC", Loc.T("Settings.TaskbarTemperature"), Win32.SS_LEFT, 0, left, 212, 170, 20);
+        _taskbarTemperatureCombo = Add("COMBOBOX", "", Win32.CBS_DROPDOWNLIST | Win32.WS_TABSTOP | Win32.WS_VSCROLL, IdTaskbarTemperature, fieldX, 208, fieldW, 200);
+        _taskbarTemperatureDesc = Add("STATIC", Loc.T("Settings.TaskbarTemperature.Desc"), Win32.SS_LEFT, 0, fieldX, 232, fieldW, 18);
 
-        _searchEdit = Add("EDIT", "", Win32.ES_AUTOHSCROLL | Win32.WS_TABSTOP | Win32.WS_EX_CLIENTEDGE, IdSearchEdit, indented, 318, 290, 24);
-        _searchButton = Add("BUTTON", Loc.T("Settings.Search"), Win32.BS_PUSHBUTTON | Win32.WS_TABSTOP, IdSearchButton, indented + 300, 318, 90, 24);
+        _locationLabel = Add("STATIC", Loc.T("Settings.Location"), Win32.SS_LEFT, 0, left, 260, 400, 26, _titleFont);
+        _autoRadio = Add("BUTTON", Loc.T("Settings.AutoLocation"), Win32.BS_AUTORADIOBUTTON | Win32.WS_TABSTOP | Win32.WS_GROUP, IdAuto, left, 290, contentW, 22);
+        _autoDesc = Add("STATIC", Loc.T("Settings.AutoLocation.Desc"), Win32.SS_LEFT, 0, indented, 312, contentW, 18);
+        _manualRadio = Add("BUTTON", Loc.T("Settings.ManualLocation"), Win32.BS_AUTORADIOBUTTON | Win32.WS_TABSTOP, IdManual, left, 336, contentW, 22);
+
+        _searchEdit = Add("EDIT", "", Win32.ES_AUTOHSCROLL | Win32.WS_TABSTOP | Win32.WS_EX_CLIENTEDGE, IdSearchEdit, indented, 362, 290, 24);
+        _searchButton = Add("BUTTON", Loc.T("Settings.Search"), Win32.BS_PUSHBUTTON | Win32.WS_TABSTOP, IdSearchButton, indented + 300, 362, 90, 24);
 
         // "Current Location Setting: ..." sits directly under the search row, as in the reference.
-        _status = Add("STATIC", "", Win32.SS_LEFT, 0, left, 356, contentW, 18);
+        _status = Add("STATIC", "", Win32.SS_LEFT, 0, left, 400, contentW, 18);
 
         // The result list only occupies space while a search is pending; the buttons and the
         // window height move down to make room (see SetResultsVisible).
-        _results = Add("LISTBOX", "", Win32.LBS_NOTIFY | Win32.WS_TABSTOP | Win32.WS_VSCROLL | Win32.WS_EX_CLIENTEDGE, IdResults, indented, 382, contentW - 22, 96);
+        _results = Add("LISTBOX", "", Win32.LBS_NOTIFY | Win32.WS_TABSTOP | Win32.WS_VSCROLL | Win32.WS_EX_CLIENTEDGE, IdResults, indented, 426, contentW - 22, 96);
 
-        _releaseButton = Add("BUTTON", Loc.T("Settings.ReleasePage"), Win32.BS_PUSHBUTTON | Win32.WS_TABSTOP, IdRelease, 284, 388, 180, 30);
-        _aboutButton = Add("BUTTON", Loc.T("Settings.AboutButton"), Win32.BS_PUSHBUTTON | Win32.WS_TABSTOP, IdAbout, 194, 388, 82, 30);
+        _releaseButton = Add("BUTTON", Loc.T("Settings.ReleasePage"), Win32.BS_PUSHBUTTON | Win32.WS_TABSTOP, IdRelease, 284, 432, 180, 30);
+        _aboutButton = Add("BUTTON", Loc.T("Settings.AboutButton"), Win32.BS_PUSHBUTTON | Win32.WS_TABSTOP, IdAbout, 194, 432, 82, 30);
 
         Win32.ShowWindow(_results, Win32.SW_HIDE);
     }
@@ -245,7 +253,7 @@ internal sealed class SettingsWindow : IDisposable
     {
         Win32.ShowWindow(_results, visible ? Win32.SW_SHOW : Win32.SW_HIDE);
 
-        int buttonY = visible ? 484 : 388;   // design units, scaled by MoveWindow's wrapper below
+        int buttonY = visible ? 528 : 432;   // design units, scaled by MoveWindow's wrapper below
         MoveControl(_aboutButton, 194, buttonY, 82, 30);
         MoveControl(_releaseButton, 284, buttonY, 180, 30);
 
@@ -282,6 +290,11 @@ internal sealed class SettingsWindow : IDisposable
         int refreshIndex = Array.IndexOf(RefreshChoices, settings.RefreshMinutes);
         Win32.ComboSelect(_refreshCombo, refreshIndex >= 0 ? refreshIndex : 1);
 
+        foreach (var mode in TaskbarTemperatureChoices)
+            Win32.ComboAdd(_taskbarTemperatureCombo, DescribeTaskbarTemperature(mode));
+        int temperatureIndex = Array.IndexOf(TaskbarTemperatureChoices, settings.TaskbarTemperatureMode);
+        Win32.ComboSelect(_taskbarTemperatureCombo, temperatureIndex >= 0 ? temperatureIndex : 1);
+
         Win32.SetChecked(settings.UseManualLocation ? _manualRadio : _autoRadio, true);
         UpdateLocationStatus();
     }
@@ -291,6 +304,12 @@ internal sealed class SettingsWindow : IDisposable
         TemperatureUnit.Fahrenheit => Loc.IsChinese ? "\u2109  \u534e\u6c0f\u5ea6" : "\u2109  Fahrenheit",
         TemperatureUnit.Kelvin => Loc.IsChinese ? "K  \u5f00\u5c14\u6587" : "K  Kelvin",
         _ => Loc.IsChinese ? "\u2103  \u6444\u6c0f\u5ea6" : "\u2103  Celsius",
+    };
+
+    private static string DescribeTaskbarTemperature(TaskbarTemperatureMode mode) => mode switch
+    {
+        TaskbarTemperatureMode.Range => Loc.T("Settings.TaskbarTemperature.Range"),
+        _ => Loc.T("Settings.TaskbarTemperature.Current"),
     };
 
     // --------------------------------------------------------------- events
@@ -351,6 +370,10 @@ internal sealed class SettingsWindow : IDisposable
                 OnRefreshChanged();
                 break;
 
+            case IdTaskbarTemperature when notification == CbnSelChange:
+                OnTaskbarTemperatureChanged();
+                break;
+
             case IdAuto when notification == BnClicked:
                 _ = OnAutoLocationAsync();
                 break;
@@ -403,6 +426,16 @@ internal sealed class SettingsWindow : IDisposable
         _controller.Settings.RefreshMinutes = RefreshChoices[index];
         _controller.Settings.Save();
         _controller.ApplyRefreshInterval();
+    }
+
+    private void OnTaskbarTemperatureChanged()
+    {
+        int index = Win32.ComboSelection(_taskbarTemperatureCombo);
+        if (index < 0 || index >= TaskbarTemperatureChoices.Length) return;
+
+        _controller.Settings.TaskbarTemperatureMode = TaskbarTemperatureChoices[index];
+        _controller.Settings.Save();
+        _controller.Notify();
     }
 
     private async Task OnAutoLocationAsync()

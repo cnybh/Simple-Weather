@@ -10,6 +10,13 @@ public sealed class AppSettings
 {
     public TemperatureUnit Unit { get; set; } = TemperatureUnit.Celsius;
 
+    /// <summary>
+    /// Whether the taskbar strip shows the current temperature or today's low-to-high range.
+    /// The default is the current temperature; an older settings file without this field keeps
+    /// that default.
+    /// </summary>
+    public TaskbarTemperatureMode TaskbarTemperatureMode { get; set; } = TaskbarTemperatureMode.Current;
+
     public bool StartWithWindows { get; set; }
 
     public int RefreshMinutes { get; set; } = 15;
@@ -87,6 +94,7 @@ public sealed class AppSettings
         HorizontalBandWidthPx = Math.Clamp(HorizontalBandWidthPx, 70, 200);
         BandGapPx = Math.Clamp(BandGapPx, 0, 40);
         if (!Enum.IsDefined(Unit)) Unit = TemperatureUnit.Celsius;
+        if (!Enum.IsDefined(TaskbarTemperatureMode)) TaskbarTemperatureMode = TaskbarTemperatureMode.Current;
     }
 
     public void Save()

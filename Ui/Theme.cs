@@ -10,16 +10,18 @@ namespace SimpleWeather.Ui;
 /// windows. Reading only the latter is the classic mistake that leaves light content on a
 /// dark taskbar.
 ///
-/// The strip, the card and the menu are all <b>shell</b> surfaces — they hang off the taskbar and
-/// are read next to the shell's own battery/network flyout and its context menus — so every one of
-/// them follows <c>SystemUsesLightTheme</c>. Measured on the reference machine (Windows 10 22H2,
-/// dark taskbar with light apps) the shell draws those surfaces as:
+/// The strip and the menu are <b>shell</b> surfaces — they hang off the taskbar and are read next
+/// to the shell's own battery/network flyout and its context menus — so they follow
+/// <c>SystemUsesLightTheme</c>. The weather card is deliberately different: it is always a
+/// #28292A charcoal translucent veil with light content, in either theme, matching the Windows
+/// date/time flyout. Measured on the reference machine
+/// (Windows 10 22H2, dark taskbar with light apps) the shell draws those surfaces as:
 ///
 /// <list type="bullet">
 /// <item>taskbar context menu: fill #2B2B2B, 1px #A0A0A0 border, white 12px text, #414141 hover,
 ///       #808080 separators inset 10px, 32px rows, square corners;</item>
-/// <item>battery flyout: square corners, a #2B2B2B base tint (its translucency is DWM acrylic,
-///       which a layered window cannot reproduce — see README §3).</item>
+/// <item>battery flyout: square corners, a #2B2B2B base tint (its translucency is DWM acrylic;
+///       the card below approximates it with per-pixel alpha over a DWM blur-behind).</item>
 /// </list>
 /// </summary>
 internal static class Theme
@@ -107,54 +109,40 @@ internal static class Theme
         : Color.FromArgb(0xFF, 0xFF, 0xFF);
 
     /// <summary>
-    /// Flyout surface. Follows the shell theme so the card matches the battery/network flyouts it
-    /// is read next to; #2B2B2B is the dark shell surface tone measured from the taskbar's own
-    /// context menu, and is what the reference screenshot's flyout resolves to over a mid-grey
-    /// wallpaper. Square corners and no acrylic: see <see cref="Draw.RoundedRect"/> callers.
-    ///
-    /// The alpha is 70% (179/255), not opaque: the card is a layered window, so
-    /// <c>UpdateLayeredWindow</c> composites it against whatever is behind it and the wallpaper
-    /// shows through — the closest a non-DWM-blurred surface gets to the shell's own acrylic. The
-    /// 1px edge is kept precisely because the fill is translucent now: it is what stops the card
-    /// from dissolving into a busy wallpaper.
+    /// Flyout surface: a 97%-opaque #28292A charcoal veil, matching the Windows date/time flyout,
+    /// not an opaque theme colour. The card is a layered window; <c>UpdateLayeredWindow</c>
+    /// composites the charcoal over the desktop and a DWM blur-behind softens what shows through
+    /// the remaining 3%. This is deliberately the same surface in both shell themes; the content
+    /// colours below are therefore the dark-panel set in every theme.
     /// </summary>
-    public static Color CardBackground => SystemUsesLightTheme
-        ? Color.FromArgb(CardOpacity, 0xF0, 0xF0, 0xF0)
-        : Color.FromArgb(CardOpacity, 0x2B, 0x2B, 0x2B);
+    public static Color CardBackground => Color.FromArgb(CardOpacity, 0x28, 0x29, 0x2A);
+
+    /// <summary>Card fill opacity as a byte; 247/255 is the requested 97%.</summary>
+    public const int CardOpacity = 247;
 
     /// <summary>
-    /// Card fill opacity as a byte; 255 = fully opaque, which is what the user settled on after
-    /// trying 70/90/95. The constant is kept rather than inlined so the value stays greppable and
-    /// the translucent variants (<see cref="Color.FromArgb(int, int, int, int)"/> on the shell
-    /// tones) remain one edit away.
+    /// The card is a dark veil in every theme, so its glyphs must use the dark-surface palette
+    /// (light artwork) rather than the one selected for the taskbar's own light/dark theme.
     /// </summary>
-    public const int CardOpacity = 255;
+    public const bool CardUsesLightTheme = false;
 
     /// <summary>
-    /// Hairline around the card. The shell's own flyouts rely on their shadow, but a layered
-    /// window's shadow is left on the desktop when the surface is opaque, so a 1px edge is drawn
-    /// too — the light value is the #A0A0A0 the shell uses for its menu borders.
+    /// Hairline around the card. #454748 is the frame colour measured on the Windows date/time
+    /// flyout in the supplied reference image.
     /// </summary>
-    public static Color CardBorder => SystemUsesLightTheme
-        ? Color.FromArgb(0xA0, 0xA0, 0xA0)
-        : Color.FromArgb(0x3D, 0x3D, 0x3D);
+    public static Color CardBorder => Color.FromArgb(0x45, 0x47, 0x48);
 
     /// <summary>Colour of the soft drop shadow beneath the card.</summary>
     public static Color CardShadow => SystemUsesLightTheme
         ? Color.FromArgb(0x30, 0x00, 0x00, 0x00)
         : Color.FromArgb(0x60, 0x00, 0x00, 0x00);
 
-    public static Color CardForeground => SystemUsesLightTheme
-        ? Color.FromArgb(0x1A, 0x1A, 0x1A)
-        : Color.FromArgb(0xFF, 0xFF, 0xFF);
+    public static Color CardForeground => Color.FromArgb(0xFF, 0xFF, 0xFF);
 
-    public static Color CardSubtle => SystemUsesLightTheme
-        ? Color.FromArgb(0x5F, 0x5F, 0x5F)
-        : Color.FromArgb(0xA8, 0xA8, 0xA8);
+    public static Color CardSubtle => Color.FromArgb(0xA8, 0xA8, 0xA8);
 
-    public static Color CardSeparator => SystemUsesLightTheme
-        ? Color.FromArgb(0xE6, 0xE6, 0xE6)
-        : Color.FromArgb(0x3D, 0x3D, 0x3D);
+    /// <summary>Hairline separators between sections, #525354 from the same reference flyout.</summary>
+    public static Color CardSeparator => Color.FromArgb(0x52, 0x53, 0x54);
 
     // ---------------------------------------------------------- menu colours
     // Values measured from this machine's own menus: the dark taskbar menu (hover #414141,
