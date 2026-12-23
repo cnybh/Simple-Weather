@@ -9,7 +9,7 @@
     <AssemblyName>Simple Weather</AssemblyName>
     <RootNamespace>SimpleWeather</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.0.3</Version>
+    <Version>1.0.4</Version>
     <Product>Simple Weather</Product>
     <Company>Bohang</Company>
     <ApplicationIcon>$(MSBuildProjectDirectory)\logo.ico</ApplicationIcon>
