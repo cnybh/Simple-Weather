@@ -40,8 +40,13 @@ public static class TemperatureUnits
         _ => "\u2103",
     };
 
+    /// <summary>The rounded numeric part, without the unit symbol. Lets the card draw the unit
+    /// at its own (smaller) font size next to the large current-temperature number.</summary>
+    public static string FormatValue(double celsius, TemperatureUnit unit)
+        => $"{Math.Round(FromCelsius(celsius, unit))}";
+
     public static string Format(double celsius, TemperatureUnit unit)
-        => $"{Math.Round(FromCelsius(celsius, unit))}{Symbol(unit)}";
+        => $"{FormatValue(celsius, unit)}{Symbol(unit)}";
 
     /// <summary>The "20℃-26℃" range shown on the taskbar strip.</summary>
     public static string FormatRange(double minCelsius, double maxCelsius, TemperatureUnit unit)

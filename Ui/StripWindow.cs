@@ -87,9 +87,9 @@ internal sealed class StripWindow : LayeredWindow
         const float GapDesign = 4f;
         const float PadDesign = 2f;
 
-        float glyphSize = Metrics.Px(GlyphDesign);
-        float gap = Metrics.Px(GapDesign);
-        float pad = Metrics.Px(PadDesign);
+        float glyphSize = MathF.Round(Metrics.Px(GlyphDesign), MidpointRounding.AwayFromZero);
+        float gap = MathF.Round(Metrics.Px(GapDesign), MidpointRounding.AwayFromZero);
+        float pad = MathF.Round(Metrics.Px(PadDesign), MidpointRounding.AwayFromZero);
         float fontSize = Theme.StripFontSize;
 
         SizeF Measure(float size)
@@ -105,16 +105,26 @@ internal sealed class StripWindow : LayeredWindow
         if (contentWidth > available)
         {
             float fit = available / contentWidth;
-            glyphSize = Math.Max(8f, glyphSize * fit);
-            gap = Math.Max(1f, gap * fit);
-            fontSize = Math.Max(7f, fontSize * fit);
+            glyphSize = Math.Max(8f, MathF.Round(glyphSize * fit, MidpointRounding.AwayFromZero));
+            gap = Math.Max(1f, MathF.Round(gap * fit, MidpointRounding.AwayFromZero));
+            fontSize = Math.Max(7f, MathF.Round(fontSize * fit, MidpointRounding.AwayFromZero));
             textSize = Measure(fontSize);
             contentWidth = (_glyph is not null ? glyphSize + gap : 0f) + (float)Math.Ceiling(textSize.Width);
+
+            // Rounding up can leave the fitted line a pixel too wide; step down by a whole pixel
+            // rather than reintroducing a fractional font size.
+            while (contentWidth > available && fontSize > 7f)
+            {
+                fontSize -= 1f;
+                textSize = Measure(fontSize);
+                contentWidth = (_glyph is not null ? glyphSize + gap : 0f) + (float)Math.Ceiling(textSize.Width);
+            }
         }
 
-        int glyphPx = Math.Max(1, (int)Math.Round(glyphSize));
-        int gapPx = Math.Max(1, (int)Math.Round(gap));
-        int startX = Math.Max((int)pad, (int)((width - contentWidth) / 2f));
+        int glyphPx = Math.Max(1, (int)MathF.Round(glyphSize, MidpointRounding.AwayFromZero));
+        int gapPx = Math.Max(1, (int)MathF.Round(gap, MidpointRounding.AwayFromZero));
+        int padPx = Math.Max(0, (int)MathF.Round(pad, MidpointRounding.AwayFromZero));
+        int startX = Math.Max(padPx, (int)MathF.Round((width - contentWidth) / 2f, MidpointRounding.AwayFromZero));
         int centerY = height / 2;
 
         if (_glyph is not null)
@@ -129,7 +139,9 @@ internal sealed class StripWindow : LayeredWindow
         {
             FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip,
         };
-        var textRect = new RectangleF(startX, centerY - (textSize.Height / 2f), textSize.Width + 2, textSize.Height);
+        int textWidthPx = (int)MathF.Ceiling(textSize.Width) + 2;
+        int textHeightPx = (int)MathF.Ceiling(textSize.Height);
+        var textRect = new Rectangle(startX, centerY - (textHeightPx / 2), textWidthPx, textHeightPx);
         g.DrawString(_caption, font, textBrush, textRect, format);
     }
 

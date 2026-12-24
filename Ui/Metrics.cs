@@ -11,8 +11,8 @@ namespace SimpleWeather.Ui;
 /// taskbar's DPI with 96 as the design baseline. Measured on the reference machine the taskbar
 /// reports 96, i.e. scale 1.0 and everything below is a no-op there.
 ///
-/// The card additionally gets <see cref="CardBoost"/> on top of the DPI factor: its 11-14px body
-/// text is uncomfortably small to read from taskbar distance.
+/// The card is laid out at native 96-DPI pixels (360 x 500) and follows the same DPI factor as
+/// the other surfaces; there is no extra fractional design boost.
 /// </summary>
 internal static class Metrics
 {
@@ -20,12 +20,11 @@ internal static class Metrics
     public const int BaselineDpi = 96;
 
     /// <summary>
-    /// Card enlargement on top of DPI scaling. Was 1.5 and is now 1.2, i.e. the card comes out at
-    /// 80% of the size it had at 1.5 (user request). The 1.2 factor is design-space: it scales the
-    /// surface, the layout maths and the GDI+ fonts together, so the card is uniformly smaller
-    /// rather than a cropped or letterboxed version of the old one.
+    /// The card is designed directly at native device pixels: 360 x 500 at 96 DPI. There is no
+    /// extra design-space boost any more, so text can be laid out on whole pixels instead of
+    /// being scaled by a fractional factor. The surface still follows the monitor DPI.
     /// </summary>
-    public const float CardBoost = 1.2f;
+    public const float CardBoost = 1.0f;
 
     /// <summary>Monitors below 75% or above 400% are clamped rather than trusted.</summary>
     private const float MinScale = 0.75f;
@@ -50,7 +49,7 @@ internal static class Metrics
     /// <summary>Design pixels to device pixels.</summary>
     public static float Px(float design) => design * DpiScale;
 
-    /// <summary>Design pixels to device pixels in card space (includes the 1.5x boost).</summary>
+    /// <summary>Design pixels to device pixels in card space.</summary>
     public static float Card(float design) => design * CardScale;
 
     /// <summary>Rounds a design length to whole device pixels.</summary>

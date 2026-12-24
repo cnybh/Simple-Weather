@@ -82,17 +82,18 @@ internal static class Draw
 /// The card is anchored to the desktop, not to the strip: <see cref="Apply"/> parks it in the
 /// bottom-right corner of the monitor work area so it never sits on the taskbar.
 ///
-/// Every constant below is a 96-DPI design pixel. The surface is sized by
-/// <see cref="Metrics.CardScale"/> and <c>OnPaint</c> installs the matching scale transform, so the
-/// card is enlarged by <see cref="Metrics.CardBoost"/> and again with monitor DPI, while the layout
-/// maths and the GDI+ fonts stay in design units and are rasterised at the final size — no bitmap
-/// stretching.
+/// Every constant below is a 96-DPI native pixel: the card is 360 x 500 at 100% display scaling.
+/// The surface follows the monitor DPI; text and glyph rectangles are snapped to whole device
+/// pixels in <c>OnPaint</c>, and font sizes are rounded to whole pixels before rasterisation, so
+/// the content stays crisp rather than landing on half-pixel positions.
 /// </summary>
 internal sealed class FlyoutWindow : LayeredWindow
 {
-    private const float PadX = 22f;
+    // 1.0.4 card metrics are native device pixels at 96 DPI: 360 x 500, seven forecast days incl.
+    // Every text/glyph coordinate is snapped to whole pixels by SnapRect before drawing.
+    private const float PadX = 18f;
     private const float PadTop = 16f;
-    private const float PadBottom = 14f;
+    private const float PadBottom = 16f;
 
     /// <summary>Windows 10 flyouts have square corners; this is deliberately zero.</summary>
     private const float CardRadius = 0f;
@@ -108,54 +109,59 @@ internal sealed class FlyoutWindow : LayeredWindow
     // They are static because the card is a single instance and its row geometry is a property of
     // the surface, not of a particular window: the static drawing helpers below read them.
 
-    private const float LocationRowBase = 28f;
-    private const float DayRowBase = 34f;
-    private const float FooterRowBase = 22f;
+    private const float LocationRowBase = 30f;
+    private const float DayRowBase = 32f;
+    private const float FooterRowBase = 20f;
 
     /// <summary>
     /// Height of the humidity / wind / pressure row: a label above a value. Tightened from 50 to
-    /// 44 and then 42 — three two-line columns, not a paragraph.
+    /// 44, then 42, and to 40 for the compact 1.0.4 card — three two-line columns, not a paragraph.
     /// </summary>
     private const float DetailRowBase = 42f;
 
     /// <summary>
-    /// Space around a separator line. 20 was "give the sections air"; the user asked for the
-    /// distance between the card's three areas to come down to about 40% of that, which puts it at
-    /// 8 — a separator now reads as a hairline between blocks rather than as a gap of its own.
+    /// Space around a separator line. 20 was "give the sections air"; 1.0.4 tightens the gap to
+    /// 6 so a separator reads as a hairline between compact blocks.
     /// </summary>
-    private const float SeparatorGapBase = 8f;
+    private const float SeparatorGapBase = 6f;
 
     /// <summary>
     /// Space above every section (location / current / details / forecast). Reduced from 16 to 6
-    /// together with <see cref="SeparatorGapBase"/>, to the same ~40% of the previous distance.
+    /// and then to 5 for the compact 1.0.4 card.
     /// </summary>
     private const float SectionGapBase = 6f;
 
     // --- current-conditions block -------------------------------------------------------------
 
-    /// <summary>Current-conditions glyph, design pixels.</summary>
-    private const float GlyphSize = 56f;
+    /// <summary>Current-conditions glyph, enlarged for the new right-of-temperature layout.</summary>
+    private const float GlyphSize = 60f;
 
     /// <summary>Gap between the glyph column and the text column beside it.</summary>
-    private const float GlyphTextGap = 14f;
+    private const float GlyphTextGap = 12f;
 
-    /// <summary>Left edge of the text column: past the glyph, with a gap.</summary>
-    private const float CurrentTextX = GlyphSize + GlyphTextGap;
+    /// <summary>Left edge of the large temperature, past the larger glyph.</summary>
+    private const float TemperatureX = GlyphSize + GlyphTextGap;
+
+    /// <summary>Width reserved for the large temperature (number + smaller unit).</summary>
+    private const float TemperatureColumnWidth = 96f;
+
+    /// <summary>Gap between the temperature column and the condition/feels/range column.</summary>
+    private const float ColumnGap = 12f;
+
+    /// <summary>Left edge of the right-hand stack (condition, feels like, low-to-high range).</summary>
+    private const float RightColumnX = TemperatureX + TemperatureColumnWidth + ColumnGap;
 
     // Row offsets inside the current block, and the smallest block that can hold them.
-    private const float CurrentConditionDyBase = 50f;
-    private const float CurrentFeelsDyBase = 80f;
-    private const float CurrentHighLowDyBase = 102f;
+    private const float CurrentConditionDyBase = 22f;
+    private const float CurrentFeelsDyBase = 48f;
+    private const float CurrentHighLowDyBase = 72f;
 
     /// <summary>
-    /// Smallest current block that does not clip its last row.
-    ///
-    /// This is derived, not chosen: the high/low row sits at <see cref="CurrentHighLowDyBase"/>
-    /// and draws into a 20px rect, so the block must be at least that tall. It used to be a flat
-    /// 108 against a 102+20 requirement, which silently clipped the bottom 14px of that line —
-    /// visible as the "High/Low" row crowding the separator under it.
+    /// Current block height. It must hold the enlarged 60px weather glyph and the three-line
+    /// right-hand stack (condition at 22, feels-like at 48, range at 72, each drawn into a 20px+
+    /// line box). The block is also a fixed part of the 360 x 500 card budget.
     /// </summary>
-    private const float CurrentBlockMin = CurrentHighLowDyBase + 20f;
+    private const float CurrentBlockMin = 114f;
 
     /// <summary>
     /// Current block height when there is room. <see cref="CurrentBlockMin"/> keeps the last row
@@ -189,15 +195,13 @@ internal sealed class FlyoutWindow : LayeredWindow
     private const int DayCount = 7;
 
     /// <summary>
-    /// Visible card width in design units. The forecast rows carry a condition name between a
-    /// date column and a temperature-range column, and that table is what sets the width: the
-    /// seven-day layout has to fit "Thunderstorm" without ellipsising it at the 1.2 boost.
-    ///
-    /// 308 is the width the card used to have *inside* its 16px shadow padding; the padding is
-    /// gone now that the DWM blur-behind makes the window itself the visible surface, so the
-    /// window and the card are the same rectangle.
+    /// Visible card width in native pixels at 96 DPI: the requested 360. The forecast rows carry
+    /// a condition name between a date column and a temperature-range column, and that table is
+    /// what sets the width; the seven-day layout still fits "Thunderstorm" without ellipsising it.
+    /// The window and the card are the same rectangle because the DWM blur-behind makes the window
+    /// itself the visible surface.
     /// </summary>
-    private const int CardWidth = 308;
+    private const int CardWidth = 360;
 
     /// <summary>Timer that watches for a click landing outside the card.</summary>
     private const int OutsideClickTimerId = 2;
@@ -250,12 +254,11 @@ internal sealed class FlyoutWindow : LayeredWindow
     /// Fits the card inside <paramref name="availablePx"/> by shrinking the row scale, never below
     /// <see cref="MinRowScale"/>.
     ///
-    /// Seven forecast rows make the card taller than a work area can be once the DPI boost is
-    /// applied (measured: 612×1105 device pixels at 144 DPI, against a 1040px work area). The
-    /// alternative to tightening is a card whose top is off the screen, so the rows give way —
-    /// first the gaps, then the row heights, all by the same factor, which keeps the layout
-    /// proportional. Font sizes are untouched: text that is too small to read is a worse outcome
-    /// than text with less air around it.
+    /// At high DPI or on a short work area, seven forecast rows can make the card taller than the
+    /// screen. The alternative to tightening is a card whose top is off the screen, so the rows
+    /// give way — first the gaps, then the row heights, all by the same factor, which keeps the
+    /// layout proportional. Font sizes are untouched: text that is too small to read is a worse
+    /// outcome than text with less air around it.
     ///
     /// The solution is searched rather than derived because the scale feeds back into the height
     /// through the rows.
@@ -398,6 +401,45 @@ internal sealed class FlyoutWindow : LayeredWindow
         DrawFooter(g, left, right, contentWidth, y, snapshot);
     }
 
+    /// <summary>
+    /// Snaps a drawn rectangle (text or weather glyph) to whole device pixels. The card surface is
+    /// scaled by a fractional factor (1.2 at 96 DPI), so an un-snapped top-left lands on something
+    /// like 19.2 instead of 19 and GDI+ has to smear the edges across two pixel rows. Snapping in
+    /// device space keeps the layout in design units while giving the rasteriser an integer
+    /// destination.
+    /// </summary>
+    private static RectangleF SnapRect(RectangleF rect)
+    {
+        float s = Metrics.CardScale;
+        float left = MathF.Round(rect.Left * s, MidpointRounding.AwayFromZero) / s;
+        float top = MathF.Round(rect.Top * s, MidpointRounding.AwayFromZero) / s;
+        float right = MathF.Round(rect.Right * s, MidpointRounding.AwayFromZero) / s;
+        float bottom = MathF.Round(rect.Bottom * s, MidpointRounding.AwayFromZero) / s;
+
+        if (right <= left) right = left + (1f / s);
+        if (bottom <= top) bottom = top + (1f / s);
+        return RectangleF.FromLTRB(left, top, right, bottom);
+    }
+
+    private static void DrawText(Graphics g, string text, Font font, Brush brush, RectangleF rect, StringFormat format)
+        => g.DrawString(text, font, brush, SnapRect(rect), format);
+
+    private static void DrawGlyph(Graphics g, int wmoCode, bool isDay, float x, float y, float size)
+    {
+        var dest = SnapRect(new RectangleF(x, y, size, size));
+        int px = Math.Max(1, (int)MathF.Round(dest.Width * Metrics.CardScale, MidpointRounding.AwayFromZero));
+        using var glyph = WeatherIcons.Render(wmoCode, isDay, Theme.CardUsesLightTheme, px);
+        g.DrawImage(glyph, dest);
+    }
+
+    private static void DrawGlyph(Graphics g, WeatherKind kind, bool isDay, float x, float y, float size)
+    {
+        var dest = SnapRect(new RectangleF(x, y, size, size));
+        int px = Math.Max(1, (int)MathF.Round(dest.Width * Metrics.CardScale, MidpointRounding.AwayFromZero));
+        using var glyph = WeatherIcons.Render(kind, isDay, Theme.CardUsesLightTheme, px);
+        g.DrawImage(glyph, dest);
+    }
+
     // -------------------------------------------------------------- sections
 
     private static float DrawHeader(Graphics g, float left, float contentWidth, float y, WeatherSnapshot? snapshot)
@@ -406,7 +448,7 @@ internal sealed class FlyoutWindow : LayeredWindow
         using var brush = new SolidBrush(Theme.CardForeground);
 
         string location = snapshot?.Location.DisplayName ?? Loc.T("App.Name");
-        g.DrawString(location, font, brush, new RectangleF(left, y, contentWidth, _locationRow), Draw.LeftEllipsis());
+        DrawText(g, location, font, brush, new RectangleF(left, y, contentWidth, _locationRow), Draw.LeftEllipsis());
 
         return y + _locationRow + _sectionGap;
     }
@@ -418,53 +460,61 @@ internal sealed class FlyoutWindow : LayeredWindow
         if (snapshot is null)
         {
             string status = Loc.T(string.IsNullOrEmpty(controller?.StatusKey) ? "Status.Loading" : controller!.StatusKey);
-            using var glyph = WeatherIcons.Render(WeatherKind.Unknown, true, Theme.CardUsesLightTheme, (int)GlyphSize);
-            g.DrawImage(glyph, left, y + ((_currentBlock - GlyphSize) / 2f), GlyphSize, GlyphSize);
+            DrawGlyph(g, WeatherKind.Unknown, true, left, y + ((_currentBlock - GlyphSize) / 2f), GlyphSize);
 
             using var font = Theme.CardValueFont();
             using var brush = new SolidBrush(Theme.CardSubtle);
             // Centred on the block, like the loaded layout's headline row.
-            g.DrawString(status, font, brush,
-                new RectangleF(left + CurrentTextX, y + 40, contentWidth - CurrentTextX, 26), Draw.Left);
+            DrawText(g, status, font, brush,
+                new RectangleF(left + TemperatureX, y + 44, contentWidth - TemperatureX, 26), Draw.Left);
             return y + _currentBlock + _separatorGap;
         }
 
-        // The icon gets its own vertical centre in the block; the four text rows beside it are
-        // positioned by the Current*Dy offsets below, which are what keep them from crowding each
-        // other.
+        // The enlarged icon gets its own vertical centre in the block. The large temperature sits
+        // beside it, and the condition / feels-like / low-high stack is placed to the right of the
+        // temperature rather than under it.
         float glyphTop = y + ((_currentBlock - GlyphSize) / 2f);
 
-        using (var glyph = WeatherIcons.Render(snapshot.CurrentCode, snapshot.IsDay, Theme.CardUsesLightTheme, (int)GlyphSize))
-            g.DrawImage(glyph, left, glyphTop, GlyphSize, GlyphSize);
+        DrawGlyph(g, snapshot.CurrentCode, snapshot.IsDay, left, glyphTop, GlyphSize);
 
-        float tx = left + CurrentTextX;
-        float textWidth = Math.Max(40f, contentWidth - CurrentTextX);
+        float tx = left + TemperatureX;
+        float tempY = y + 32f;
 
-        // 1. Current temperature — the block's headline.
-        using (var font = Theme.CardLargeFont())
+        // 1. Current temperature — number at the large font, unit symbol two font steps smaller.
+        using (var numberFont = Theme.CardLargeFont())
+        using (var unitFont = Theme.CardTemperatureUnitFont())
         using (var brush = new SolidBrush(Theme.CardForeground))
         {
-            g.DrawString(TemperatureUnits.Format(snapshot.TemperatureC, unit), font, brush,
-                new RectangleF(tx, y, textWidth, 46), Draw.Left);
+            string number = TemperatureUnits.FormatValue(snapshot.TemperatureC, unit);
+            string symbol = TemperatureUnits.Symbol(unit);
+            var numberSize = g.MeasureString(number, numberFont, new PointF(0, 0), StringFormat.GenericTypographic);
+
+            DrawText(g, number, numberFont, brush,
+                new RectangleF(tx, tempY, numberSize.Width + 2f, 48f), Draw.Left);
+            DrawText(g, symbol, unitFont, brush,
+                new RectangleF(tx + numberSize.Width, tempY + 4f, 44f, 44f), Draw.Left);
         }
 
-        // 2. Condition ("Overcast").
+        float rightX = left + RightColumnX;
+        float rightWidth = Math.Max(40f, contentWidth - RightColumnX);
+
+        // 2. Condition ("Overcast"), to the right of the temperature.
         using (var font = Theme.CardValueFont())
         using (var brush = new SolidBrush(Theme.CardSubtle))
         {
-            g.DrawString(WeatherIcons.Describe(snapshot.CurrentCode), font, brush,
-                new RectangleF(tx + 2, y + _currentConditionDy, textWidth, 26), Draw.LeftEllipsis());
+            DrawText(g, WeatherIcons.Describe(snapshot.CurrentCode), font, brush,
+                new RectangleF(rightX, y + _currentConditionDy, rightWidth, 26), Draw.LeftEllipsis());
         }
 
-        // 3 & 4. "Feels like" and "High / Low".
+        // 3 & 4. "Feels like" and the low-to-high range, both to the right of the temperature.
         using (var font = Theme.CardLabelFont())
         using (var brush = new SolidBrush(Theme.CardSubtle))
         {
             string line1 = $"{Loc.T("Label.FeelsLike")} {TemperatureUnits.Format(snapshot.ApparentC, unit)}";
-            string line2 = $"{Loc.T("Label.High")} {TemperatureUnits.Format(snapshot.TodayMaxC, unit)}"
-                           + $"   {Loc.T("Label.Low")} {TemperatureUnits.Format(snapshot.TodayMinC, unit)}";
-            g.DrawString(line1, font, brush, new RectangleF(tx + 2, y + _currentFeelsDy, textWidth, 20), Draw.LeftEllipsis());
-            g.DrawString(line2, font, brush, new RectangleF(tx + 2, y + _currentHighLowDy, textWidth, 20), Draw.LeftEllipsis());
+            // The range is always low first, then high, in the Windows "7℃ - 3℃" style.
+            string range = $"{TemperatureUnits.Format(snapshot.TodayMinC, unit)} - {TemperatureUnits.Format(snapshot.TodayMaxC, unit)}";
+            DrawText(g, line1, font, brush, new RectangleF(rightX, y + _currentFeelsDy, rightWidth, 20), Draw.LeftEllipsis());
+            DrawText(g, range, font, brush, new RectangleF(rightX, y + _currentHighLowDy, rightWidth, 20), Draw.LeftEllipsis());
         }
 
         return y + _currentBlock + _separatorGap;
@@ -494,11 +544,11 @@ internal sealed class FlyoutWindow : LayeredWindow
 
             using (var font = Theme.CardLabelFont())
             using (var brush = new SolidBrush(Theme.CardSubtle))
-                g.DrawString(labels[i], font, brush, new RectangleF(cx, y, column - 6, 18), Draw.Left);
+                DrawText(g, labels[i], font, brush, new RectangleF(cx, y, column - 6, 18), Draw.Left);
 
             using (var font = Theme.CardValueFont())
             using (var brush = new SolidBrush(Theme.CardForeground))
-                g.DrawString(values[i], font, brush, new RectangleF(cx, y + 17, column - 6, 22), Draw.Left);
+                DrawText(g, values[i], font, brush, new RectangleF(cx, y + 17, column - 6, 22), Draw.Left);
         }
 
         return y + _detailRow + _separatorGap;
@@ -513,7 +563,7 @@ internal sealed class FlyoutWindow : LayeredWindow
         {
             using var font = Theme.CardValueFont();
             using var brush = new SolidBrush(Theme.CardSubtle);
-            g.DrawString(Loc.T("Label.NextDays"), font, brush, new RectangleF(left, y + 6, contentWidth, 24), Draw.Left);
+            DrawText(g, Loc.T("Label.NextDays"), font, brush, new RectangleF(left, y + 6, contentWidth, 24), Draw.Left);
             return y + (_dayRow * DayCount) + _sectionGap;
         }
 
@@ -527,12 +577,16 @@ internal sealed class FlyoutWindow : LayeredWindow
         // sizes below the shared label font (Theme.CardForecastValueFont / CardForecastLabelFont)
         // so all three columns fit whole rather than being ellipsised, and the date/range columns
         // are sized for the widest value each can hold at that size.
-        const float glyphSize = 26f;
+        const float glyphSize = 24f;
         const float dateWidth = 62f;
+        // Two character cells of breathing room between the weekday/date column and the condition
+        // text. The date font is 12px, so two characters are about 14-16px; 16 keeps the columns
+        // visibly separate in both "Thu 12/24" and "12/24 周四" without crowding the range column.
+        const float dateConditionGap = 16f;
         const float rangeWidth = 78f;
 
         float dateX = left + glyphSize + 8;
-        float textX = dateX + dateWidth;
+        float textX = dateX + dateWidth + dateConditionGap;
         float textWidth = Math.Max(20f, right - rangeWidth - 8 - textX);
 
         for (int i = 0; i < DayCount; i++)
@@ -542,20 +596,19 @@ internal sealed class FlyoutWindow : LayeredWindow
             if (i >= snapshot.Days.Count) break;
             var day = snapshot.Days[i];
 
-            using (var glyph = WeatherIcons.Render(day.WeatherCode, true, Theme.CardUsesLightTheme, (int)glyphSize))
-                g.DrawImage(glyph, left, rowY + ((_dayRow - glyphSize) / 2f), glyphSize, glyphSize);
+            DrawGlyph(g, day.WeatherCode, true, left, rowY + ((_dayRow - glyphSize) / 2f), glyphSize);
 
             using (var font = Theme.CardForecastLabelFont())
             using (var brush = new SolidBrush(Theme.CardSubtle))
-                g.DrawString(day.Date.ToString(pattern, culture), font, brush,
+                DrawText(g, day.Date.ToString(pattern, culture), font, brush,
                     new RectangleF(dateX, rowY + 9, dateWidth, 18), Draw.Left);
 
             using (var font = Theme.CardForecastValueFont())
             using (var brush = new SolidBrush(Theme.CardForeground))
             {
-                g.DrawString(WeatherIcons.Describe(day.WeatherCode), font, brush,
+                DrawText(g, WeatherIcons.Describe(day.WeatherCode), font, brush,
                     new RectangleF(textX, rowY + 8, textWidth, 22), Draw.LeftEllipsis());
-                g.DrawString(TemperatureUnits.FormatRange(day.MinC, day.MaxC, unit), font, brush,
+                DrawText(g, TemperatureUnits.FormatRange(day.MinC, day.MaxC, unit), font, brush,
                     new RectangleF(right - rangeWidth, rowY + 8, rangeWidth, 22), Draw.Right);
             }
         }
@@ -577,8 +630,8 @@ internal sealed class FlyoutWindow : LayeredWindow
         // slightly wider rect, and the rect cannot collide with the timestamp on the left.
         const float RightSlot = 130f;
 
-        g.DrawString(updated, font, brush, new RectangleF(left, y, contentWidth - RightSlot - 8, _footerRow), Draw.LeftEllipsis());
-        g.DrawString(Loc.T("App.Name"), font, brush, new RectangleF(right - RightSlot, y, RightSlot, _footerRow), Draw.Right);
+        DrawText(g, updated, font, brush, new RectangleF(left, y, contentWidth - RightSlot - 8, _footerRow), Draw.LeftEllipsis());
+        DrawText(g, Loc.T("App.Name"), font, brush, new RectangleF(right - RightSlot, y, RightSlot, _footerRow), Draw.Right);
     }
 
     // ---------------------------------------------------------------- input

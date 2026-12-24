@@ -63,26 +63,32 @@ internal static class Theme
     // Font sizes are 96-DPI design values. The card and the menu additionally draw inside a scale
     // transform (see FlyoutWindow.OnPaint / MenuWindow.OnPaint), so their fonts stay in design
     // units; the strip has no transform, hence the explicit Metrics.Px below.
-    /// <summary>Strip text size in device pixels; the strip shrinks it further if it must fit.</summary>
-    public static float StripFontSize => Metrics.Px(15f);
+    /// <summary>Round a device font size to a whole pixel, halves away from zero (四舍五入).</summary>
+    private static float RoundDevicePx(float devicePx)
+        => MathF.Max(1f, MathF.Round(devicePx, MidpointRounding.AwayFromZero));
+
+    /// <summary>Strip text size in whole device pixels; the strip only ever shrinks it by whole
+    /// pixels too, so the taskbar widget's text never lands on a fractional font size.</summary>
+    public static float StripFontSize => RoundDevicePx(Metrics.Px(15f));
 
     /// <summary>
-    /// Extra size on top of the card's design sizes.
-    ///
-    /// The card surface is scaled by <see cref="Metrics.CardBoost"/>, so shrinking the card also
-    /// shrank its type — which is what made it read as blurry. This factor buys the type back
-    /// (1.15 at a 1.2 boost restores the 1.5-boost on-screen text size) while the panel itself
-    /// stays at the smaller size that was asked for. The row heights around these fonts are sized
-    /// for it; see the row constants in FlyoutWindow.
+    /// Card type sizes. The card is designed at native device pixels and its drawing transform is
+    /// the monitor DPI only (no 1.2x design boost), so at 96 DPI these values are used directly.
+    /// At other DPI settings the final device size is rounded to a whole pixel.
     /// </summary>
-    private const float CardFontBoost = 1.15f;
+    private static float CardFontSize(float designPx)
+    {
+        float devicePx = designPx * Metrics.CardScale;
+        return RoundDevicePx(devicePx) / Metrics.CardScale;
+    }
 
-    private static float CardFontSize(float design) => design * CardFontBoost;
-
-    public static Font CardTitleFont() => new(UiFontFamily, CardFontSize(14f), FontStyle.Regular, GraphicsUnit.Pixel);
-    public static Font CardValueFont() => new(UiFontFamily, CardFontSize(13f), FontStyle.Regular, GraphicsUnit.Pixel);
-    public static Font CardLargeFont() => new(UiFontFamily, CardFontSize(34f), FontStyle.Regular, GraphicsUnit.Pixel);
-    public static Font CardLabelFont() => new(UiFontFamily, CardFontSize(11f), FontStyle.Regular, GraphicsUnit.Pixel);
+    public static Font CardTitleFont() => new(UiFontFamily, CardFontSize(18f), FontStyle.Regular, GraphicsUnit.Pixel);
+    public static Font CardValueFont() => new(UiFontFamily, CardFontSize(16f), FontStyle.Regular, GraphicsUnit.Pixel);
+    public static Font CardLargeFont() => new(UiFontFamily, CardFontSize(40f), FontStyle.Regular, GraphicsUnit.Pixel);
+    /// <summary>The degree/unit glyph beside the large current temperature. It is two 2px font
+    /// steps smaller than the 40px number (36px), per the requested smaller Celsius marker.</summary>
+    public static Font CardTemperatureUnitFont() => new(UiFontFamily, CardFontSize(36f), FontStyle.Regular, GraphicsUnit.Pixel);
+    public static Font CardLabelFont() => new(UiFontFamily, CardFontSize(14f), FontStyle.Regular, GraphicsUnit.Pixel);
 
     /// <summary>
     /// The forecast table's type: two design sizes below <see cref="CardLabelFont"/>, so a date,
@@ -90,17 +96,20 @@ internal static class Theme
     /// The seven-day table is the one place where the card is genuinely short of horizontal room,
     /// so it gets its own size rather than shrinking the shared label font.
     /// </summary>
-    public static Font CardForecastValueFont() => new(UiFontFamily, CardFontSize(11f), FontStyle.Regular, GraphicsUnit.Pixel);
+    public static Font CardForecastValueFont() => new(UiFontFamily, CardFontSize(14f), FontStyle.Regular, GraphicsUnit.Pixel);
 
     /// <summary>The forecast table's date column, two design sizes below <see cref="CardLabelFont"/>.</summary>
-    public static Font CardForecastLabelFont() => new(UiFontFamily, CardFontSize(9f), FontStyle.Regular, GraphicsUnit.Pixel);
+    public static Font CardForecastLabelFont() => new(UiFontFamily, CardFontSize(12f), FontStyle.Regular, GraphicsUnit.Pixel);
 
     /// <summary>
     /// Menu font, in design units. Windows draws menus with <c>NONCLIENTMETRICS.lfMenuFont</c>, which
     /// is Segoe UI at lfHeight -12 (9pt) on the reference machine, and menus are the one place where
     /// the shell's own font is noticeably smaller than the flyout body text.
     /// </summary>
-    public static Font MenuFont() => new(UiFontFamily, 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+    public static Font MenuFont()
+        => new(UiFontFamily,
+            RoundDevicePx(12f * Metrics.DpiScale) / Metrics.DpiScale,
+            FontStyle.Regular, GraphicsUnit.Pixel);
 
     // ------------------------------------------------------------- colours
 
